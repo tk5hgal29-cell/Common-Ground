@@ -1,0 +1,1169 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isPlatformAdmin() {
+      return isSignedIn() &&
+        request.auth.token.get('email_verified', false) == true &&
+        request.auth.token.get('email', '') == 'tk5.hgal29@gmail.com';
+    }
+
+    function isVerifiedHost() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/verifiedHosts/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/verifiedHosts/$(request.auth.uid)).data.active == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isStringList(val, maxItems) {
+      return val is list && val.size() <= maxItems && (val.size() == 0 || val[0] is string);
+    }
+
+    function isValidScale(n) {
+      return n is int && n >= 1 && n <= 5;
+    }
+
+    function isValidIntention(intention) {
+      return intention in [
+        'SERIOUS_PARTNERSHIP',
+        'CASUAL_DATING',
+        'LONG_TERM_PARTNERSHIP',
+        'INTENTIONAL_DATING',
+        'EXPLORING',
+        'CONSENSUAL_NON_MONOGAMY',
+        'FWB_ADULT_DISCLOSED'
+      ];
+    }
+
+    function isValidStructure(structure) {
+      return structure in [
+        '',
+        'MONOGAMOUS',
+        'OPEN_RELATIONSHIP',
+        'ETHICAL_NON_MONOGAMY',
+        'OTHER_CONSENSUAL',
+        'NOT_SURE_YET'
+      ];
+    }
+
+    function isValidMode(mode) {
+      return mode in ['DATING', 'COUPLE', 'GRADUATED'];
+    }
+
+    function isValidAgeStatus(status) {
+      return status in ['UNCONFIRMED', 'SELF_ATTESTED_18_PLUS'];
+    }
+
+    function isAdultConfirmed() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.ageEligibilityStatus == 'SELF_ATTESTED_18_PLUS';
+    }
+
+    // 1. users (strictly owner-only)
+    function isValidUser(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+        isValidAgeStatus(data.ageEligibilityStatus) &&
+        (!('profilePhoto' in data) || (data.profilePhoto is string && data.profilePhoto.size() <= 200)) &&
+        (!('bio' in data) || (data.bio is string && data.bio.size() <= 400)) &&
+        isValidIntention(data.relationshipIntent) &&
+        (!('preferredMeetingStyle' in data) || isStringList(data.preferredMeetingStyle, 8)) &&
+        (!('onboardingCompleted' in data) || data.onboardingCompleted is bool) &&
+        (!('mode' in data) || isValidMode(data.mode)) &&
+        (!('accountPaused' in data) || data.accountPaused is bool) &&
+        (!('expressedInterestIds' in data) || isStringList(data.expressedInterestIds, 20)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll(['userId', 'displayName', 'ageEligibilityStatus', 'relationshipIntent', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'userId', 'displayName', 'ageEligibilityStatus', 'profilePhoto', 'bio',
+          'relationshipIntent', 'preferredMeetingStyle', 'onboardingCompleted', 'mode',
+          'accountPaused', 'expressedInterestIds', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidUser(incoming());
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUser(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'ageEligibilityStatus', 'profilePhoto', 'bio',
+          'relationshipIntent', 'preferredMeetingStyle', 'onboardingCompleted', 'mode',
+          'accountPaused', 'expressedInterestIds', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    // 2. privateProfiles (strictly owner-only, never readable by others)
+    function isStr(v, maxLen) {
+      return v is string && v.size() <= maxLen;
+    }
+
+    function isSizedList(val, maxItems) {
+      return val is list && val.size() <= maxItems;
+    }
+
+    function isStrictness(v) {
+      return v == 'FLEXIBLE' || v == 'MANDATORY';
+    }
+
+    function isValidPersonalityMap(m) {
+      return m is map &&
+        m.keys().hasOnly(['openness', 'conscientiousness', 'extraversion', 'agreeableness', 'stability']) &&
+        isValidScale(m.openness) &&
+        isValidScale(m.conscientiousness) &&
+        isValidScale(m.extraversion) &&
+        isValidScale(m.agreeableness) &&
+        isValidScale(m.stability);
+    }
+
+    function isValidRelPrefsMap(m) {
+      return m is map &&
+        m.keys().hasOnly(['idealRelationship', 'ageRange', 'expectationsNote']);
+    }
+
+    function isValidCommPrefsMap(m) {
+      return m is map &&
+        m.keys().hasOnly(['style', 'emotionalNeeds']);
+    }
+
+    function isValidPrivacyMap(m) {
+      return m is map &&
+        m.keys().hasOnly(['showBioPublicly', 'sharePersonalitySummary', 'notifyDateReminders', 'notifyWeeklyCheckIns', 'notifyCommunityEvents']) &&
+        m.showBioPublicly is bool &&
+        m.sharePersonalitySummary is bool &&
+        m.notifyDateReminders is bool &&
+        m.notifyWeeklyCheckIns is bool &&
+        m.notifyCommunityEvents is bool;
+    }
+
+    function isValidTestProgressMap(m) {
+      return m is map &&
+        m.keys().hasOnly(['currentModule', 'completedModules', 'scenarioAnswers']) &&
+        m.get('currentModule', 0) is int && m.get('currentModule', 0) >= 0 && m.get('currentModule', 0) <= 4 &&
+        isSizedList(m.get('completedModules', []), 5);
+    }
+
+    function isValidDetailedPrefsMap(m) {
+      return m is map &&
+        m.keys().hasOnly(['communicationFrequency', 'personalSpaceNeed', 'affectionAndSupport', 'conflictStyle', 'relationshipPace']);
+    }
+
+    function isValidLifestyleDetailsMap(m) {
+      return m is map &&
+        m.keys().hasOnly(['dailyRoutine', 'sleepActivity', 'hobbies', 'indoorOutdoorBalance', 'socialHabits', 'studyCareerPriority']);
+    }
+
+    function isValidMatchingPrefsMap(m) {
+      return m is map &&
+        m.keys().hasOnly([
+          'intentionStrictness', 'valuesStrictness', 'communicationStrictness',
+          'lifestyleStrictness', 'boundariesStrictness', 'dealbreakers'
+        ]) &&
+        isStrictness(m.get('intentionStrictness', 'FLEXIBLE')) &&
+        isStrictness(m.get('boundariesStrictness', 'MANDATORY')) &&
+        isSizedList(m.get('dealbreakers', []), 8);
+    }
+
+    function isValidPrivateProfile(data) {
+      return data.userId == request.auth.uid &&
+        isValidPersonalityMap(data.personalityResponses) &&
+        isValidRelPrefsMap(data.relationshipPreferences) &&
+        isValidCommPrefsMap(data.communicationPreferences) &&
+        isStringList(data.personalValues, 8) &&
+        isStr(data.get('futureGoals', ''), 500) &&
+        isStringList(data.boundaries, 10) &&
+        isValidPrivacyMap(data.privacySettings) &&
+        isStringList(data.get('lifestyleInterests', []), 12) &&
+        isStringList(data.get('editedInsights', []), 6) &&
+        isStringList(data.get('dismissedInsightIds', []), 12) &&
+        isValidTestProgressMap(data.get('testProgress', {})) &&
+        isValidDetailedPrefsMap(data.get('detailedPreferences', {})) &&
+        isStringList(data.get('customValues', []), 10) &&
+        isValidLifestyleDetailsMap(data.get('lifestyleDetails', {})) &&
+        isSizedList(data.get('evolutionTimeline', []), 30) &&
+        isSizedList(data.get('aiInsights', []), 10) &&
+        isValidMatchingPrefsMap(data.get('matchingPreferences', {})) &&
+        isSizedList(data.get('matchFeedback', []), 30) &&
+        isSizedList(data.get('personalMilestones', []), 20) &&
+        isSizedList(data.get('soloQuests', []), 20) &&
+        isValidStructure(data.get('relationshipStructure', '')) &&
+        data.get('shareRelationshipStructurePublicly', false) is bool &&
+        isStr(data.get('optionalAgeBand', ''), 48) &&
+        isStr(data.get('optionalCampusAffiliation', ''), 48) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /privateProfiles/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasOnly([
+          'userId', 'personalityResponses', 'relationshipPreferences',
+          'communicationPreferences', 'personalValues', 'futureGoals',
+          'boundaries', 'privacySettings', 'lifestyleInterests',
+          'editedInsights', 'dismissedInsightIds',
+          'testProgress', 'detailedPreferences', 'customValues',
+          'lifestyleDetails', 'evolutionTimeline', 'aiInsights',
+          'matchingPreferences', 'matchFeedback',
+          'personalMilestones', 'soloQuests',
+          'relationshipStructure', 'shareRelationshipStructurePublicly',
+          'optionalAgeBand', 'optionalCampusAffiliation',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidPrivateProfile(incoming());
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidPrivateProfile(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'personalityResponses', 'relationshipPreferences',
+          'communicationPreferences', 'personalValues', 'futureGoals',
+          'boundaries', 'privacySettings', 'lifestyleInterests',
+          'editedInsights', 'dismissedInsightIds',
+          'testProgress', 'detailedPreferences', 'customValues',
+          'lifestyleDetails', 'evolutionTimeline', 'aiInsights',
+          'matchingPreferences', 'matchFeedback',
+          'personalMilestones', 'soloQuests',
+          'relationshipStructure', 'shareRelationshipStructurePublicly',
+          'optionalAgeBand', 'optionalCampusAffiliation',
+          'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    // 3. publishedProfiles (ONLY explicitly approved public fields; never private questionnaire data)
+    function isValidApprovedPublicFields(m) {
+      return m is map &&
+        m.keys().hasAll(['displayName', 'profilePhoto', 'bio']) &&
+        m.keys().hasOnly(['displayName', 'profilePhoto', 'bio']) &&
+        m.displayName is string && m.displayName.size() >= 1 && m.displayName.size() <= 60 &&
+        m.profilePhoto is string && m.profilePhoto.size() <= 200 &&
+        m.bio is string && m.bio.size() <= 400;
+    }
+
+    function isValidPublishedProfile(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+        data.published is bool &&
+        isValidApprovedPublicFields(data.approvedPublicProfileFields) &&
+        isStringList(data.interests, 8) &&
+        (!('publicPersonalitySummary' in data) || (data.publicPersonalitySummary is string && data.publicPersonalitySummary.size() <= 300)) &&
+        isValidIntention(data.relationshipIntent) &&
+        isValidStructure(data.get('relationshipStructure', '')) &&
+        (!('values' in data) || isStringList(data.values, 8)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /publishedProfiles/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) &&
+        (isOwner(userId) || existing().published == true);
+      allow list: if isSignedIn() && existing().published == true;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        (!incoming().published || isAdultConfirmed()) &&
+        incoming().keys().hasAll([
+          'userId', 'published', 'approvedPublicProfileFields',
+          'interests', 'relationshipIntent', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'published', 'approvedPublicProfileFields',
+          'interests', 'publicPersonalitySummary', 'relationshipIntent',
+          'relationshipStructure', 'values', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidPublishedProfile(incoming());
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        (!incoming().published || isAdultConfirmed()) &&
+        isValidPublishedProfile(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'published', 'approvedPublicProfileFields', 'interests',
+          'publicPersonalitySummary', 'relationshipIntent', 'relationshipStructure',
+          'values', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    // 4. events (moderated proposal gate: regular users create PENDING_APPROVAL only; admin approves to OPEN)
+    function isValidEventStatus(status) {
+      return status in ['PENDING_APPROVAL', 'OPEN', 'FULL', 'CANCELLED', 'COMPLETED'];
+    }
+
+    function isValidEvent(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 500 &&
+        data.location is string && data.location.size() >= 1 && data.location.size() <= 120 &&
+        (!('category' in data) || isStr(data.category, 40)) &&
+        data.date is string && data.date.size() >= 1 && data.date.size() <= 60 &&
+        data.capacity is int && data.capacity >= 2 && data.capacity <= 24 &&
+        data.hostId is string && data.hostId.size() >= 1 && data.hostId.size() <= 128 &&
+        isStringList(data.coHostIds, 5) && data.coHostIds.size() >= 1 &&
+        isValidEventStatus(data.status) &&
+        data.safetyInformation is string && data.safetyInformation.size() >= 1 && data.safetyInformation.size() <= 300 &&
+        data.get('isPublicVenue', true) == true &&
+        isStr(data.get('regionId', 'sunway_bandar_sunway'), 64) &&
+        isStr(data.get('venueId', ''), 128) &&
+        isStr(data.get('activityType', 'CAFE_MEETUP'), 40) &&
+        isStr(data.get('hostDisplayName', ''), 60) &&
+        isSizedList(data.get('coHostDisplayNames', []), 5) &&
+        data.get('registeredCount', 0) is int && data.get('registeredCount', 0) >= 0 && data.get('registeredCount', 0) <= data.capacity &&
+        isStr(data.get('costLabel', 'Free (RM 0)'), 40) &&
+        data.get('budgetTier', 'FREE') in ['FREE', 'LOW', 'MODERATE'] &&
+        isStr(data.get('atmosphere', 'QUIET_COZY'), 40) &&
+        isStr(data.get('dateWindow', 'WEEKEND'), 40) &&
+        data.get('distanceKm', 0.4) is number &&
+        isStr(data.get('hostRoleAtCreation', 'REGULAR_USER'), 40) &&
+        isStr(data.get('approvedByAdminId', ''), 128) &&
+        isStr(data.get('cancellationReason', ''), 200) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /events/{eventId} {
+      allow get: if isSignedIn() && isValidId(eventId) &&
+        (existing().status in ['OPEN', 'FULL', 'COMPLETED'] ||
+         existing().hostId == request.auth.uid ||
+         request.auth.uid in existing().coHostIds ||
+         isPlatformAdmin());
+
+      allow list: if isSignedIn() &&
+        (existing().status in ['OPEN', 'FULL'] ||
+         existing().hostId == request.auth.uid ||
+         request.auth.uid in existing().coHostIds ||
+         isPlatformAdmin());
+
+      allow create: if isAdultConfirmed() &&
+        isValidId(eventId) &&
+        incoming().hostId == request.auth.uid &&
+        incoming().isPublicVenue == true &&
+        incoming().keys().hasAll([
+          'title', 'description', 'location', 'date', 'capacity',
+          'hostId', 'coHostIds', 'status', 'safetyInformation',
+          'isPublicVenue', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'title', 'description', 'location', 'category', 'date', 'capacity',
+          'hostId', 'coHostIds', 'status', 'safetyInformation',
+          'regionId', 'venueId', 'isPublicVenue', 'activityType',
+          'hostDisplayName', 'coHostDisplayNames', 'registeredCount',
+          'costLabel', 'budgetTier', 'atmosphere', 'dateWindow', 'distanceKm',
+          'hostRoleAtCreation', 'approvedByAdminId', 'cancellationReason',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidEvent(incoming()) &&
+        (
+          (incoming().status == 'PENDING_APPROVAL' && incoming().capacity >= 4 && incoming().capacity <= 6) ||
+          (incoming().status == 'OPEN' && (isPlatformAdmin() || isVerifiedHost()))
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(eventId) &&
+        isValidEvent(incoming()) &&
+        incoming().hostId == existing().hostId &&
+        incoming().createdAt == existing().createdAt &&
+        existing().status != 'COMPLETED' &&
+        existing().status != 'CANCELLED' &&
+        (
+          // Platform admin approves or cancels
+          (isPlatformAdmin() &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedByAdminId', 'cancellationReason', 'updatedAt'])) ||
+          // Primary host edits details (including co-host assignment) or closes/cancels
+          (existing().hostId == request.auth.uid &&
+           (incoming().status == existing().status || incoming().status == 'CANCELLED' || incoming().status == 'COMPLETED') &&
+           incoming().diff(existing()).affectedKeys().hasOnly([
+             'title', 'description', 'location', 'category', 'date', 'capacity',
+             'coHostIds', 'coHostDisplayNames', 'status', 'safetyInformation',
+             'costLabel', 'budgetTier', 'atmosphere', 'dateWindow', 'cancellationReason', 'updatedAt'
+           ])) ||
+          // Co-host edits event logistics or cancels, without privilege escalation on coHostIds
+          ((request.auth.uid in existing().coHostIds) &&
+           (incoming().status == existing().status || incoming().status == 'CANCELLED' || incoming().status == 'COMPLETED') &&
+           incoming().diff(existing()).affectedKeys().hasOnly([
+             'title', 'description', 'location', 'category', 'date', 'capacity',
+             'status', 'safetyInformation',
+             'costLabel', 'budgetTier', 'atmosphere', 'dateWindow', 'cancellationReason', 'updatedAt'
+           ])) ||
+          // Registered participant increments/decrements registeredCount during RSVP with consistent OPEN/FULL status
+          (existing().status in ['OPEN', 'FULL'] &&
+           exists(/databases/$(database)/documents/eventRegistrations/$(eventId + '_' + request.auth.uid)) &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['registeredCount', 'status', 'updatedAt']) &&
+           ((incoming().registeredCount >= incoming().capacity && incoming().status == 'FULL') ||
+            (incoming().registeredCount < incoming().capacity && incoming().status == 'OPEN')) &&
+           (incoming().registeredCount == existing().get('registeredCount', 0) + 1 ||
+            incoming().registeredCount == existing().get('registeredCount', 0) - 1))
+        );
+
+      allow delete: if isSignedIn() && isValidId(eventId) && (existing().hostId == request.auth.uid || isPlatformAdmin());
+    }
+
+    // 5. eventRegistrations (deterministic {eventId}_{userId}, private to user + host/co-host, never public)
+    function isValidRegStatus(s) {
+      return s in ['REGISTERED', 'WAITLISTED', 'CANCELLED'];
+    }
+
+    function isValidAttendanceStatus(s) {
+      return s in ['PENDING', 'ATTENDED', 'NO_SHOW'];
+    }
+
+    function isValidCheckInStatus(s) {
+      return s in ['NOT_CHECKED_IN', 'CHECKED_IN', 'CHECKED_OUT'];
+    }
+
+    function isValidRegistration(data) {
+      return data.eventId is string && data.eventId.size() >= 1 && data.eventId.size() <= 128 &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.hostId is string && data.hostId.size() >= 1 && data.hostId.size() <= 128 &&
+        isSizedList(data.get('coHostIds', []), 5) &&
+        isValidRegStatus(data.registrationStatus) &&
+        isValidAttendanceStatus(data.attendanceStatus) &&
+        isValidCheckInStatus(data.get('checkInStatus', 'NOT_CHECKED_IN')) &&
+        isStr(data.get('checkedInAtLabel', ''), 40) &&
+        isStr(data.get('checkedOutAtLabel', ''), 40) &&
+        isStr(data.get('invitedByCode', ''), 64) &&
+        isStr(data.get('participantLabel', ''), 60) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /eventRegistrations/{registrationId} {
+      allow get: if isSignedIn() && isValidId(registrationId) &&
+        (existing().userId == request.auth.uid ||
+         existing().hostId == request.auth.uid ||
+         request.auth.uid in existing().get('coHostIds', []));
+
+      allow list: if isSignedIn() &&
+        (existing().userId == request.auth.uid ||
+         existing().hostId == request.auth.uid ||
+         request.auth.uid in existing().get('coHostIds', []));
+
+      allow create: if isSignedIn() &&
+        isValidId(registrationId) &&
+        incoming().userId == request.auth.uid &&
+        registrationId == incoming().eventId + '_' + request.auth.uid &&
+        incoming().attendanceStatus == 'PENDING' &&
+        incoming().keys().hasAll([
+          'eventId', 'userId', 'hostId', 'registrationStatus',
+          'attendanceStatus', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'eventId', 'userId', 'hostId', 'coHostIds', 'registrationStatus',
+          'attendanceStatus', 'checkInStatus', 'checkedInAtLabel', 'checkedOutAtLabel',
+          'invitedByCode', 'participantLabel', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidRegistration(incoming()) &&
+        exists(/databases/$(database)/documents/events/$(incoming().eventId)) &&
+        incoming().hostId == get(/databases/$(database)/documents/events/$(incoming().eventId)).data.hostId;
+
+      allow update: if isSignedIn() &&
+        isValidId(registrationId) &&
+        isValidRegistration(incoming()) &&
+        incoming().eventId == existing().eventId &&
+        incoming().userId == existing().userId &&
+        incoming().hostId == existing().hostId &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          (existing().userId == request.auth.uid &&
+           incoming().diff(existing()).affectedKeys().hasOnly([
+             'registrationStatus', 'checkInStatus', 'checkedInAtLabel', 'checkedOutAtLabel', 'updatedAt'
+           ])) ||
+          ((existing().hostId == request.auth.uid || request.auth.uid in existing().get('coHostIds', [])) &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['attendanceStatus', 'updatedAt']))
+        );
+
+      allow delete: if isSignedIn() && isValidId(registrationId) && existing().userId == request.auth.uid;
+    }
+
+    // 6. datePlans (participant-scoped top-level collection)
+    function isValidBudget(tier) {
+      return tier in ['FREE', 'LOW', 'MODERATE'];
+    }
+
+    function isValidPlanStatus(status) {
+      return status in ['DRAFTING', 'PROPOSED', 'CONFIRMED', 'COMPLETED', 'CANCELLED'];
+    }
+
+    function isValidDatePlan(data) {
+      return data.creatorId is string && data.creatorId.size() >= 1 && data.creatorId.size() <= 128 &&
+        isStringList(data.participants, 2) && data.participants.size() >= 1 &&
+        data.partnerName is string && data.partnerName.size() >= 1 && data.partnerName.size() <= 60 &&
+        data.location is string && data.location.size() >= 1 && data.location.size() <= 100 &&
+        (!('venueCategory' in data) || (data.venueCategory is string && data.venueCategory.size() <= 40)) &&
+        isStringList(data.proposedActivities, 8) && data.proposedActivities.size() >= 1 &&
+        isValidBudget(data.budget) &&
+        data.dateTime is string && data.dateTime.size() >= 1 && data.dateTime.size() <= 60 &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 400)) &&
+        data.buddyModeFriendly is bool &&
+        isValidPlanStatus(data.confirmationStatus) &&
+        (!('participantInputs' in data) || (data.participantInputs is map && data.participantInputs.size() <= 2)) &&
+        (!('proposedOptions' in data) || isSizedList(data.proposedOptions, 12)) &&
+        isStr(data.get('selectedOptionId', ''), 64) &&
+        isStr(data.get('cancellationNote', ''), 300) &&
+        isStr(data.get('lastChangeNote', ''), 300) &&
+        (!('partnerInterests' in data) || isStringList(data.partnerInterests, 12)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /datePlans/{planId} {
+      allow get: if isSignedIn() && isValidId(planId) &&
+        (request.auth.uid in existing().participants);
+
+      allow list: if isSignedIn() &&
+        (request.auth.uid in existing().participants);
+
+      allow create: if isAdultConfirmed() &&
+        isValidId(planId) &&
+        incoming().creatorId == request.auth.uid &&
+        (request.auth.uid in incoming().participants) &&
+        incoming().keys().hasAll([
+          'creatorId', 'participants', 'partnerName', 'location',
+          'proposedActivities', 'budget', 'dateTime', 'buddyModeFriendly',
+          'confirmationStatus', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'creatorId', 'participants', 'partnerName', 'location', 'venueCategory',
+          'proposedActivities', 'budget', 'dateTime', 'notes', 'buddyModeFriendly',
+          'confirmationStatus', 'participantInputs', 'proposedOptions',
+          'selectedOptionId', 'cancellationNote', 'lastChangeNote', 'partnerInterests',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidDatePlan(incoming());
+
+      allow update: if isSignedIn() &&
+        isValidId(planId) &&
+        (request.auth.uid in existing().participants) &&
+        isValidDatePlan(incoming()) &&
+        incoming().creatorId == existing().creatorId &&
+        incoming().participants == existing().participants &&
+        incoming().createdAt == existing().createdAt &&
+        existing().confirmationStatus != 'COMPLETED' &&
+        existing().confirmationStatus != 'CANCELLED' &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'partnerName', 'location', 'venueCategory', 'proposedActivities',
+          'budget', 'dateTime', 'notes', 'buddyModeFriendly',
+          'confirmationStatus', 'participantInputs', 'proposedOptions',
+          'selectedOptionId', 'cancellationNote', 'lastChangeNote', 'partnerInterests',
+          'updatedAt'
+        ]);
+
+      allow delete: if isSignedIn() && isValidId(planId) && existing().creatorId == request.auth.uid;
+    }
+
+    // 7. relationships (enforces mutual two-party consent before ACTIVE)
+    function isValidRelationshipStatus(s) {
+      return s in ['PENDING_CONSENT', 'ACTIVE', 'ENDED'];
+    }
+
+    function isValidRelationship(data) {
+      return data.memberIds is list && data.memberIds.size() == 2 &&
+        data.memberIds[0] is string && data.memberIds[1] is string &&
+        data.memberIds[0] != data.memberIds[1] &&
+        data.initiatorId is string && data.initiatorId in data.memberIds &&
+        data.partnerId is string && data.partnerId in data.memberIds &&
+        data.initiatorId != data.partnerId &&
+        (!('partnerLabel' in data) || (data.partnerLabel is string && data.partnerLabel.size() <= 60)) &&
+        data.initiatorConsented is bool &&
+        data.partnerConsented is bool &&
+        isValidRelationshipStatus(data.status) &&
+        isSizedList(data.get('milestones', []), 20) &&
+        isSizedList(data.get('coupleQuests', []), 20) &&
+        isStringList(data.get('graduationConfirmedUids', []), 2) &&
+        isStr(data.get('graduatedAtLabel', ''), 40) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /relationships/{relationshipId} {
+      allow get: if isSignedIn() && isValidId(relationshipId) &&
+        (request.auth.uid in existing().memberIds);
+
+      allow list: if isSignedIn() &&
+        (request.auth.uid in existing().memberIds);
+
+      allow create: if isAdultConfirmed() &&
+        isValidId(relationshipId) &&
+        incoming().initiatorId == request.auth.uid &&
+        incoming().initiatorConsented == true &&
+        incoming().partnerConsented == false &&
+        incoming().status == 'PENDING_CONSENT' &&
+        incoming().keys().hasAll([
+          'memberIds', 'initiatorId', 'partnerId',
+          'initiatorConsented', 'partnerConsented', 'status',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'memberIds', 'initiatorId', 'partnerId', 'partnerLabel',
+          'initiatorConsented', 'partnerConsented', 'status',
+          'milestones', 'coupleQuests', 'graduationConfirmedUids', 'graduatedAtLabel',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidRelationship(incoming());
+
+      allow update: if isSignedIn() &&
+        isValidId(relationshipId) &&
+        (request.auth.uid in existing().memberIds) &&
+        isValidRelationship(incoming()) &&
+        incoming().memberIds == existing().memberIds &&
+        incoming().initiatorId == existing().initiatorId &&
+        incoming().partnerId == existing().partnerId &&
+        incoming().createdAt == existing().createdAt &&
+        existing().status != 'ENDED' &&
+        (
+          // Partner consents to activate
+          (request.auth.uid == existing().partnerId &&
+           existing().status == 'PENDING_CONSENT' &&
+           incoming().initiatorConsented == true &&
+           incoming().partnerConsented == true &&
+           incoming().status == 'ACTIVE' &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['partnerConsented', 'status', 'updatedAt'])) ||
+          // Both consented members update shared milestones or cooperative couple quests while ACTIVE
+          (existing().status == 'ACTIVE' &&
+           incoming().status == 'ACTIVE' &&
+           incoming().initiatorConsented == true &&
+           incoming().partnerConsented == true &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['milestones', 'coupleQuests', 'updatedAt'])) ||
+          // Independent exclusivity graduation confirmation: user can only append their OWN uid
+          (existing().status == 'ACTIVE' &&
+           incoming().status == 'ACTIVE' &&
+           incoming().initiatorConsented == true &&
+           incoming().partnerConsented == true &&
+           request.auth.uid in incoming().graduationConfirmedUids &&
+           incoming().graduationConfirmedUids.hasAll(existing().get('graduationConfirmedUids', [])) &&
+           incoming().graduationConfirmedUids.size() <= existing().get('graduationConfirmedUids', []).size() + 1 &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['graduationConfirmedUids', 'graduatedAtLabel', 'updatedAt'])) ||
+          // Either member can independently end or unlink the shared relationship space
+          (incoming().status == 'ENDED' &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+
+      allow delete: if isSignedIn() && isValidId(relationshipId) &&
+        (request.auth.uid in existing().memberIds);
+    }
+
+    // 7B. relationshipAgreements (all 10 categories; requires explicit consent from EVERY affected partner)
+    function isValidAgreementCategory(c) {
+      return c in [
+        'EXCLUSIVITY', 'SOCIAL_BOUNDARIES', 'FRIENDSHIPS', 'PERSONAL_SPACE',
+        'TIME_TOGETHER', 'COMMUNICATION', 'MONEY_EXPECTATIONS', 'PRIVACY',
+        'SEXUAL_BOUNDARIES', 'FUTURE_EXPECTATIONS'
+      ];
+    }
+
+    function isValidAgreement(data) {
+      return data.relationshipId is string && data.relationshipId.size() >= 1 && data.relationshipId.size() <= 128 &&
+        isStringList(data.affectedPartnerIds, 6) && data.affectedPartnerIds.size() >= 2 &&
+        isValidAgreementCategory(data.category) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.terms is string && data.terms.size() >= 1 && data.terms.size() <= 1000 &&
+        data.proposedByUid is string && data.proposedByUid in data.affectedPartnerIds &&
+        data.lastEditedByUid is string && data.lastEditedByUid in data.affectedPartnerIds &&
+        isStringList(data.consentedUids, 6) &&
+        data.consentDates is map && data.consentDates.size() <= 6 &&
+        data.version is int && data.version >= 1 && data.version <= 100 &&
+        data.status in ['PROPOSED', 'APPROVED', 'REVOKED'] &&
+        data.adultBoundaryOptIn is bool &&
+        (data.category != 'SEXUAL_BOUNDARIES' || data.adultBoundaryOptIn == true) &&
+        isStr(data.get('revokedByUid', ''), 128) &&
+        isStr(data.get('revokedAtLabel', ''), 40) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isActiveConsentedRelationshipMember(relId, partnerIds) {
+      return exists(/databases/$(database)/documents/relationships/$(relId)) &&
+        get(/databases/$(database)/documents/relationships/$(relId)).data.status == 'ACTIVE' &&
+        get(/databases/$(database)/documents/relationships/$(relId)).data.initiatorConsented == true &&
+        get(/databases/$(database)/documents/relationships/$(relId)).data.partnerConsented == true &&
+        (request.auth.uid in get(/databases/$(database)/documents/relationships/$(relId)).data.memberIds) &&
+        partnerIds == get(/databases/$(database)/documents/relationships/$(relId)).data.memberIds;
+    }
+
+    match /relationshipAgreements/{agreementId} {
+      allow get, list: if isSignedIn() && (request.auth.uid in existing().affectedPartnerIds);
+
+      allow create: if isAdultConfirmed() &&
+        isValidId(agreementId) &&
+        incoming().proposedByUid == request.auth.uid &&
+        incoming().lastEditedByUid == request.auth.uid &&
+        incoming().consentedUids == [request.auth.uid] &&
+        incoming().consentDates.keys().hasOnly([request.auth.uid]) &&
+        (request.auth.uid in incoming().consentDates) &&
+        incoming().status == 'PROPOSED' &&
+        incoming().version == 1 &&
+        incoming().keys().hasAll([
+          'relationshipId', 'affectedPartnerIds', 'category', 'title', 'terms',
+          'proposedByUid', 'lastEditedByUid', 'consentedUids', 'consentDates',
+          'version', 'status', 'adultBoundaryOptIn', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'relationshipId', 'affectedPartnerIds', 'category', 'title', 'terms',
+          'proposedByUid', 'lastEditedByUid', 'consentedUids', 'consentDates',
+          'version', 'status', 'adultBoundaryOptIn', 'revokedByUid', 'revokedAtLabel',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidAgreement(incoming()) &&
+        isActiveConsentedRelationshipMember(incoming().relationshipId, incoming().affectedPartnerIds);
+
+      allow update: if isSignedIn() &&
+        isValidId(agreementId) &&
+        (request.auth.uid in existing().affectedPartnerIds) &&
+        isValidAgreement(incoming()) &&
+        incoming().relationshipId == existing().relationshipId &&
+        incoming().affectedPartnerIds == existing().affectedPartnerIds &&
+        incoming().proposedByUid == existing().proposedByUid &&
+        incoming().createdAt == existing().createdAt &&
+        existing().status != 'REVOKED' &&
+        (
+          // 1. Affected partner adds ONLY their own consent + date; APPROVED only when every affected partner has consented
+          (incoming().version == existing().version &&
+           incoming().title == existing().title &&
+           incoming().terms == existing().terms &&
+           incoming().category == existing().category &&
+           !(request.auth.uid in existing().consentedUids) &&
+           (request.auth.uid in incoming().consentedUids) &&
+           incoming().consentedUids.hasAll(existing().consentedUids) &&
+           incoming().consentedUids.size() == existing().consentedUids.size() + 1 &&
+           (request.auth.uid in incoming().consentDates) &&
+           incoming().status == (incoming().consentedUids.size() == existing().affectedPartnerIds.size() ? 'APPROVED' : 'PROPOSED') &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['consentedUids', 'consentDates', 'status', 'updatedAt'])) ||
+          // 2. Edit/revision resets all consent so no term silently changes without fresh mutual consent
+          (incoming().version == existing().version + 1 &&
+           incoming().lastEditedByUid == request.auth.uid &&
+           incoming().consentedUids == [request.auth.uid] &&
+           incoming().consentDates.keys().hasOnly([request.auth.uid]) &&
+           (request.auth.uid in incoming().consentDates) &&
+           incoming().status == 'PROPOSED' &&
+           incoming().diff(existing()).affectedKeys().hasOnly([
+             'category', 'title', 'terms', 'lastEditedByUid', 'consentedUids',
+             'consentDates', 'version', 'status', 'adultBoundaryOptIn', 'updatedAt'
+           ])) ||
+          // 3. Any affected partner can revoke an agreement independently
+          (incoming().status == 'REVOKED' &&
+           incoming().revokedByUid == request.auth.uid &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'revokedByUid', 'revokedAtLabel', 'updatedAt']))
+        );
+
+      allow delete: if isSignedIn() && isValidId(agreementId) &&
+        (request.auth.uid in existing().affectedPartnerIds);
+    }
+
+    // 8. reflections (strict privateAnswers isolation; sharedOnly requires empty privateAnswers & ACTIVE mutual relationship)
+    function isValidReflectionType(t) {
+      return t in ['AFTER_DATE', 'MILESTONE', 'WEEKLY_CHECKIN', 'COUPLE_GOAL'];
+    }
+
+    function isValidAnswersMap(m) {
+      return m is map &&
+        m.size() <= 19 &&
+        m.keys().hasOnly([
+          'promptResponse', 'feelingTone', 'appreciationNote', 'sharedGoal',
+          'comfortRating', 'comfortNote', 'enjoyedMost', 'surprisedBy',
+          'feltRespected', 'respectedNote', 'meetAgain', 'meetAgainNote',
+          'understandBetter', 'favoriteMoment', 'feltDifficult',
+          'emotionalNeeds', 'practicalImprovement', 'skippedSections', 'turnOrderNote'
+        ]) &&
+        (!('promptResponse' in m) || isStr(m.promptResponse, 800)) &&
+        (!('appreciationNote' in m) || isStr(m.appreciationNote, 500)) &&
+        (!('sharedGoal' in m) || isStr(m.sharedGoal, 300));
+    }
+
+    function isValidReflection(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+        data.relationshipId is string && data.relationshipId.size() <= 128 &&
+        isStringList(data.relationshipMemberIds, 2) &&
+        (request.auth.uid in data.relationshipMemberIds) &&
+        data.sharedOnly is bool &&
+        (!data.sharedOnly || data.privateAnswers.size() == 0) &&
+        isValidReflectionType(data.reflectionType) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+        data.feelingTone is string && data.feelingTone.size() >= 1 && data.feelingTone.size() <= 40 &&
+        isValidAnswersMap(data.privateAnswers) &&
+        isValidAnswersMap(data.sharedAnswers) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isAuthorizedRelationshipShare(data) {
+      return !data.sharedOnly || (
+        data.relationshipId.size() > 0 &&
+        exists(/databases/$(database)/documents/relationships/$(data.relationshipId)) &&
+        get(/databases/$(database)/documents/relationships/$(data.relationshipId)).data.status == 'ACTIVE' &&
+        get(/databases/$(database)/documents/relationships/$(data.relationshipId)).data.initiatorConsented == true &&
+        get(/databases/$(database)/documents/relationships/$(data.relationshipId)).data.partnerConsented == true &&
+        (request.auth.uid in get(/databases/$(database)/documents/relationships/$(data.relationshipId)).data.memberIds) &&
+        data.relationshipMemberIds == get(/databases/$(database)/documents/relationships/$(data.relationshipId)).data.memberIds
+      );
+    }
+
+    match /reflections/{reflectionId} {
+      allow get: if isSignedIn() && isValidId(reflectionId) && (
+        existing().userId == request.auth.uid ||
+        (existing().sharedOnly == true && existing().privateAnswers.size() == 0 && (request.auth.uid in existing().relationshipMemberIds))
+      );
+
+      allow list: if isSignedIn() && (
+        existing().userId == request.auth.uid ||
+        (existing().sharedOnly == true && (request.auth.uid in existing().relationshipMemberIds))
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(reflectionId) &&
+        incoming().keys().hasAll([
+          'userId', 'relationshipId', 'relationshipMemberIds', 'sharedOnly',
+          'reflectionType', 'title', 'feelingTone',
+          'privateAnswers', 'sharedAnswers', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'relationshipId', 'relationshipMemberIds', 'sharedOnly',
+          'reflectionType', 'title', 'feelingTone',
+          'privateAnswers', 'sharedAnswers', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidReflection(incoming()) &&
+        isAuthorizedRelationshipShare(incoming());
+
+      allow update: if isSignedIn() &&
+        isValidId(reflectionId) &&
+        existing().userId == request.auth.uid &&
+        isValidReflection(incoming()) &&
+        isAuthorizedRelationshipShare(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'relationshipId', 'relationshipMemberIds', 'sharedOnly',
+          'reflectionType', 'title', 'feelingTone',
+          'privateAnswers', 'sharedAnswers', 'updatedAt'
+        ]);
+
+      allow delete: if isSignedIn() && isValidId(reflectionId) && existing().userId == request.auth.uid;
+    }
+
+    // 9. verifiedHosts (admin-only host verification)
+    match /verifiedHosts/{userId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isPlatformAdmin() &&
+        isValidId(userId) &&
+        incoming().userId == userId &&
+        incoming().grantedByAdminId == request.auth.uid &&
+        incoming().active is bool &&
+        isStr(incoming().displayName, 60) &&
+        isStr(incoming().regionId, 64) &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow delete: if isPlatformAdmin() && isValidId(userId);
+    }
+
+    // 10. eventFriendInvites (Bring a Friend: inviter generates code, friend redeems independently)
+    match /eventFriendInvites/{inviteCode} {
+      allow get: if isSignedIn() && isValidId(inviteCode);
+      allow list: if isSignedIn() && existing().inviterUid == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+        isValidId(inviteCode) &&
+        incoming().inviterUid == request.auth.uid &&
+        incoming().status == 'ACTIVE' &&
+        incoming().acceptedByUid == '' &&
+        incoming().keys().hasAll([
+          'eventId', 'eventTitle', 'regionId', 'inviterUid',
+          'inviterDisplayName', 'status', 'acceptedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'eventId', 'eventTitle', 'regionId', 'inviterUid',
+          'inviterDisplayName', 'friendLabel', 'status', 'acceptedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isStr(incoming().eventId, 128) &&
+        isStr(incoming().eventTitle, 100) &&
+        isStr(incoming().inviterDisplayName, 60) &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isSignedIn() &&
+        isValidId(inviteCode) &&
+        incoming().inviterUid == existing().inviterUid &&
+        incoming().eventId == existing().eventId &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          (existing().inviterUid == request.auth.uid && incoming().status == 'REVOKED' &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (existing().status == 'ACTIVE' && request.auth.uid != existing().inviterUid &&
+           incoming().status == 'USED' && incoming().acceptedByUid == request.auth.uid &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedByUid', 'updatedAt']))
+        );
+
+      allow delete: if isSignedIn() && isValidId(inviteCode) && existing().inviterUid == request.auth.uid;
+    }
+
+    // 11. safetyBlocks (owner-only block records)
+    match /safetyBlocks/{blockId} {
+      allow get, list: if isSignedIn() && existing().blockerId == request.auth.uid;
+      allow create: if isSignedIn() &&
+        isValidId(blockId) &&
+        incoming().blockerId == request.auth.uid &&
+        incoming().blockedUserId is string && incoming().blockedUserId != request.auth.uid &&
+        blockId == incoming().blockerId + '_' + incoming().blockedUserId &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+      allow delete: if isSignedIn() && isValidId(blockId) && existing().blockerId == request.auth.uid;
+    }
+
+    // 12. safetyReports (reporter + platform admin only)
+    match /safetyReports/{reportId} {
+      allow get, list: if isSignedIn() &&
+        (existing().reporterId == request.auth.uid || isPlatformAdmin());
+
+      allow create: if isSignedIn() &&
+        isValidId(reportId) &&
+        incoming().reporterId == request.auth.uid &&
+        incoming().status == 'SUBMITTED' &&
+        incoming().targetType in ['EVENT', 'USER', 'HOST'] &&
+        isStr(incoming().targetId, 128) &&
+        isStr(incoming().targetLabel, 100) &&
+        isStr(incoming().reason, 120) &&
+        isStr(incoming().get('details', ''), 500) &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isPlatformAdmin() &&
+        isValidId(reportId) &&
+        incoming().reporterId == existing().reporterId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().status in ['REVIEWED', 'RESOLVED'] &&
+        (!('moderationResponseHours' in incoming()) ||
+         (incoming().moderationResponseHours is number && incoming().moderationResponseHours >= 0)) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'moderationResponseHours', 'updatedAt']);
+
+      allow delete: if isSignedIn() && existing().reporterId == request.auth.uid;
+    }
+
+    // 13. eventFeedback (opt-in private feedback; NEVER readable by hosts or peers)
+    match /eventFeedback/{feedbackId} {
+      allow get, list: if isSignedIn() &&
+        (existing().userId == request.auth.uid || isPlatformAdmin());
+
+      allow create, update: if isSignedIn() &&
+        isValidId(feedbackId) &&
+        incoming().userId == request.auth.uid &&
+        feedbackId == incoming().eventId + '_' + request.auth.uid &&
+        incoming().optedIn == true &&
+        incoming().attendanceOutcome in ['ATTENDED', 'CANCELLED', 'NO_SHOW'] &&
+        incoming().satisfactionRating is int &&
+        incoming().satisfactionRating >= 1 && incoming().satisfactionRating <= 5 &&
+        incoming().interestedInFutureEvents is bool &&
+        incoming().wouldMeetAgain is bool &&
+        isStr(incoming().get('optionalNote', ''), 400) &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow delete: if isSignedIn() && isValidId(feedbackId) && existing().userId == request.auth.uid;
+    }
+
+    // 14. venueCommunityStats (anonymized aggregates only; immutable metadata & bounded monotonic increments)
+    match /venueCommunityStats/{venueId} {
+      allow get, list: if isSignedIn();
+
+      allow create: if isSignedIn() &&
+        isValidId(venueId) &&
+        incoming().keys().hasAll([
+          'venueName', 'regionId', 'totalEventsCount', 'totalRegistrations',
+          'totalAttended', 'totalCancelled', 'feedbackCount', 'satisfactionSum',
+          'futureInterestCount', 'meetAgainCount', 'minimumThreshold', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'venueName', 'regionId', 'totalEventsCount', 'totalRegistrations',
+          'totalAttended', 'totalCancelled', 'feedbackCount', 'satisfactionSum',
+          'futureInterestCount', 'meetAgainCount', 'minimumThreshold', 'updatedAt'
+        ]) &&
+        incoming().venueName is string && incoming().venueName.size() >= 1 && incoming().venueName.size() <= 120 &&
+        incoming().regionId is string && incoming().regionId.size() >= 1 && incoming().regionId.size() <= 64 &&
+        incoming().minimumThreshold == 5 &&
+        incoming().totalEventsCount is int && incoming().totalEventsCount >= 0 && incoming().totalEventsCount <= 1 &&
+        incoming().totalRegistrations is int && incoming().totalRegistrations >= 0 && incoming().totalRegistrations <= 24 &&
+        incoming().totalAttended is int && incoming().totalAttended >= 0 && incoming().totalAttended <= 1 &&
+        incoming().totalCancelled is int && incoming().totalCancelled >= 0 && incoming().totalCancelled <= 1 &&
+        incoming().feedbackCount is int && incoming().feedbackCount >= 0 && incoming().feedbackCount <= 1 &&
+        incoming().satisfactionSum is int && incoming().satisfactionSum >= 0 && incoming().satisfactionSum <= 5 &&
+        incoming().futureInterestCount is int && incoming().futureInterestCount >= 0 && incoming().futureInterestCount <= 1 &&
+        incoming().meetAgainCount is int && incoming().meetAgainCount >= 0 && incoming().meetAgainCount <= 1 &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isSignedIn() &&
+        isValidId(venueId) &&
+        incoming().keys().hasOnly([
+          'venueName', 'regionId', 'totalEventsCount', 'totalRegistrations',
+          'totalAttended', 'totalCancelled', 'feedbackCount', 'satisfactionSum',
+          'futureInterestCount', 'meetAgainCount', 'minimumThreshold', 'updatedAt'
+        ]) &&
+        incoming().venueName == existing().venueName &&
+        incoming().regionId == existing().regionId &&
+        incoming().minimumThreshold == 5 &&
+        incoming().totalEventsCount is int &&
+        incoming().totalEventsCount >= existing().totalEventsCount &&
+        incoming().totalEventsCount <= existing().totalEventsCount + 1 &&
+        incoming().totalRegistrations is int &&
+        incoming().totalRegistrations >= existing().totalRegistrations &&
+        incoming().totalRegistrations <= existing().totalRegistrations + 1 &&
+        incoming().totalAttended is int &&
+        incoming().totalAttended >= existing().totalAttended &&
+        incoming().totalAttended <= existing().totalAttended + 1 &&
+        incoming().totalCancelled is int &&
+        incoming().totalCancelled >= existing().totalCancelled &&
+        incoming().totalCancelled <= existing().totalCancelled + 1 &&
+        incoming().feedbackCount is int &&
+        incoming().feedbackCount >= existing().feedbackCount &&
+        incoming().feedbackCount <= existing().feedbackCount + 1 &&
+        incoming().satisfactionSum is int &&
+        incoming().satisfactionSum >= existing().satisfactionSum &&
+        incoming().satisfactionSum <= existing().satisfactionSum + 5 &&
+        incoming().futureInterestCount is int &&
+        incoming().futureInterestCount >= existing().futureInterestCount &&
+        incoming().futureInterestCount <= existing().futureInterestCount + 1 &&
+        incoming().meetAgainCount is int &&
+        incoming().meetAgainCount >= existing().meetAgainCount &&
+        incoming().meetAgainCount <= existing().meetAgainCount + 1 &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+    }
+
+    // 15. pilotMetrics (strictly admin-readable aggregate cohorts; zero PII or userIds)
+    function stepVal(v, prev) {
+      return v is int && v >= prev && v <= prev + 1;
+    }
+
+    function pilotStep(k) {
+      return !(k in request.resource.data) ||
+        stepVal(request.resource.data[k], resource.data.get(k, 0));
+    }
+
+    function isValidPilotMetricDoc(data) {
+      return data.keys().hasAll([
+          'regionId', 'communityLabel', 'weekNumber', 'timeframeLabel', 'minimumThreshold', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'regionId', 'communityLabel', 'weekNumber', 'timeframeLabel', 'intentionFocus',
+          'isSampleBenchmark', 'minimumThreshold',
+          'registrationsStarted', 'registrationsCompleted', 'personalityTestCompleted', 'relationshipProfileCompleted',
+          'profilesViewed', 'mutualInterests', 'meaningfulConnections',
+          'relevancePositiveFeedback', 'relevanceTotalFeedback',
+          'eventViews', 'eventRegistrations', 'eventAttendance', 'eventCancellations',
+          'eventSatisfactionSum', 'eventSatisfactionCount', 'eventMeetAgainYes', 'eventMeetAgainTotal',
+          'datePlansCreated', 'datesMutuallyConfirmed', 'datesCompletedByBoth', 'secondDateIntentions',
+          'weeklyReflectionParticipants', 'coupleModeActivations', 'relationshipGraduations',
+          'safetyReportsCount', 'safetyBlocksCount', 'eventIncidentsCount',
+          'moderationResponseHoursSum', 'moderationResponsesCount',
+          'optionalAgeBandCounts', 'optionalCampusRoleCounts', 'updatedAt'
+        ]) &&
+        isStr(data.regionId, 64) && data.regionId.size() >= 1 &&
+        isStr(data.communityLabel, 120) && data.communityLabel.size() >= 1 &&
+        data.weekNumber is int && data.weekNumber >= 1 && data.weekNumber <= 52 &&
+        isStr(data.timeframeLabel, 60) && data.timeframeLabel.size() >= 1 &&
+        (!('intentionFocus' in data) || isStr(data.intentionFocus, 40)) &&
+        (!('isSampleBenchmark' in data) || data.isSampleBenchmark is bool) &&
+        data.minimumThreshold == 5 &&
+        (!('optionalAgeBandCounts' in data) || data.optionalAgeBandCounts is map) &&
+        (!('optionalCampusRoleCounts' in data) || data.optionalCampusRoleCounts is map) &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /pilotMetrics/{cohortId} {
+      allow get, list: if isPlatformAdmin();
+
+      allow create: if isPlatformAdmin() &&
+        isValidId(cohortId) &&
+        isValidPilotMetricDoc(incoming());
+
+      allow delete: if isPlatformAdmin() && isValidId(cohortId);
+
+      allow update: if isValidId(cohortId) &&
+        (
+          (isPlatformAdmin() && isValidPilotMetricDoc(incoming())) ||
+          (
+            cohortId == 'sunway_pilot_live' &&
+            isAdultConfirmed() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'registrationsStarted', 'registrationsCompleted', 'personalityTestCompleted', 'relationshipProfileCompleted',
+              'profilesViewed', 'mutualInterests', 'meaningfulConnections',
+              'relevancePositiveFeedback', 'relevanceTotalFeedback',
+              'eventViews', 'eventRegistrations', 'eventAttendance', 'eventCancellations',
+              'eventSatisfactionSum', 'eventSatisfactionCount', 'eventMeetAgainYes', 'eventMeetAgainTotal',
+              'datePlansCreated', 'datesMutuallyConfirmed', 'datesCompletedByBoth', 'secondDateIntentions',
+              'weeklyReflectionParticipants', 'coupleModeActivations', 'relationshipGraduations',
+              'safetyReportsCount', 'safetyBlocksCount', 'eventIncidentsCount',
+              'updatedAt'
+            ]) &&
+            incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+            pilotStep('registrationsStarted') &&
+            pilotStep('registrationsCompleted') &&
+            pilotStep('personalityTestCompleted') &&
+            pilotStep('relationshipProfileCompleted') &&
+            pilotStep('profilesViewed') &&
+            pilotStep('mutualInterests') &&
+            pilotStep('meaningfulConnections') &&
+            pilotStep('relevancePositiveFeedback') &&
+            pilotStep('relevanceTotalFeedback') &&
+            pilotStep('eventViews') &&
+            pilotStep('eventRegistrations') &&
+            pilotStep('eventAttendance') &&
+            pilotStep('eventCancellations') &&
+            (!('eventSatisfactionSum' in incoming()) ||
+             (incoming().eventSatisfactionSum is int &&
+              incoming().eventSatisfactionSum >= existing().get('eventSatisfactionSum', 0) &&
+              incoming().eventSatisfactionSum <= existing().get('eventSatisfactionSum', 0) + 5)) &&
+            pilotStep('eventSatisfactionCount') &&
+            pilotStep('eventMeetAgainYes') &&
+            pilotStep('eventMeetAgainTotal') &&
+            pilotStep('datePlansCreated') &&
+            pilotStep('datesMutuallyConfirmed') &&
+            pilotStep('datesCompletedByBoth') &&
+            pilotStep('secondDateIntentions') &&
+            pilotStep('weeklyReflectionParticipants') &&
+            pilotStep('coupleModeActivations') &&
+            pilotStep('relationshipGraduations') &&
+            pilotStep('safetyReportsCount') &&
+            pilotStep('safetyBlocksCount') &&
+            pilotStep('eventIncidentsCount')
+          )
+        );
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Common Ground",
+  "description": "A calm, intentional relationship platform focused on self-understanding, shared values, real-world connection, and healthy relationship growth.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
